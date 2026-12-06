@@ -392,6 +392,31 @@ function um.candidatePages(terms, c)
   return query[[from p = index.pages() select p.name]]
 end
 
+-- Every link this plugin writes is logged, so a mention found before it can
+-- still be located after it: a link earlier on the same page shifts the
+-- mention's offsets, and a link over the mention itself means it's done.
+local function recordEdit(page, from, to, length)
+  um.clock = um.clock + 1
+  table.insert(um.edits, { page = page, from = from, to = to, length = length, clock = um.clock })
+  if #um.edits > 1000 then table.remove(um.edits, 1) end
+end
+
+-- Where mention `m` sits now, or nil when a later link already covers it
+local function currentRange(m)
+  local from, to = m.from, m.to
+  for _, e in ipairs(um.edits) do
+    if e.page == m.page and e.clock > (m.seen or 0) then
+      if e.to <= from then
+        local delta = e.length - (e.to - e.from)
+        from, to = from + delta, to + delta
+      elseif e.from < to then
+        return nil
+      end
+    end
+  end
+  return from, to
+end
+
 -- Unlinked mentions of `pageName` across the space, grouped in page order, and
 -- whether the list stopped at `maxResults`.
 function um.find(pageName)
@@ -428,38 +453,24 @@ function um.find(pageName)
             m.snippet = snippet
             m.highlights = highlights
             table.insert(results, m)
-            if #results >= c.maxResults then return results, true end
           end
         end
       end
     end
+    if #results > c.maxResults then break end
   end
-  return results
-end
-
--- Every link this plugin writes is logged, so a mention found before it can
--- still be located after it: a link earlier on the same page shifts the
--- mention's offsets, and a link over the mention itself means it's done.
-local function recordEdit(page, from, to, length)
-  um.clock = um.clock + 1
-  table.insert(um.edits, { page = page, from = from, to = to, length = length, clock = um.clock })
-  if #um.edits > 1000 then table.remove(um.edits, 1) end
-end
-
--- Where mention `m` sits now, or nil when a later link already covers it
-local function currentRange(m)
-  local from, to = m.from, m.to
-  for _, e in ipairs(um.edits) do
-    if e.page == m.page and e.clock > (m.seen or 0) then
-      if e.to <= from then
-        local delta = e.length - (e.to - e.from)
-        from, to = from + delta, to + delta
-      elseif e.from < to then
-        return nil
+  -- Drop mentions linked since their page was read: a scan can overlap a link
+  local fresh, truncated = {}, false
+  for _, m in ipairs(results) do
+    if currentRange(m) then
+      if #fresh >= c.maxResults then
+        truncated = true
+        break
       end
+      table.insert(fresh, m)
     end
   end
-  return from, to
+  return fresh, truncated
 end
 
 -- Links `mentions` (all on `pageName`) whose text is still where the log says
@@ -566,14 +577,31 @@ local function mentionSource(m)
   }
 end
 
+-- The panel redraws only once clicking pauses, so mark a clicked row at once:
+-- its button reads "Linked" and can't be pressed again, and the row dims.
+local buttonCount = 0
+local function markLinked(id)
+  pcall(function()
+    local button = js.window.document.getElementById(id)
+    if not button then return end
+    button.disabled = true
+    button.textContent = "Linked"
+    local row = button.closest("li")
+    if row then row.classList.add("um-linked") end
+  end)
+end
+
 local function linkButton(m)
+  buttonCount = buttonCount + 1
+  local id = "um-link-" .. buttonCount
   return widgets.button("Link", function()
+    markLinked(id)
     um.enqueue(function()
       if um.linkInPage(m.page, { m }) == 0 then
         editor.flashNotification("Already linked, or " .. m.page .. " changed since it was scanned")
       end
     end)
-  end, { class = "um-link-button", title = "Replace with " .. m.replacement })
+  end, { id = id, class = "um-link-button", title = "Replace with " .. m.replacement })
 end
 
 -- The panel's Markdown for `pageName`, or "" when nothing mentions it.
@@ -645,5 +673,15 @@ command.define {
   padding: 0.05em 0.6em;
   margin-left: 0.3em;
   vertical-align: middle;
+}
+
+:is(#sb-main, body) button.um-link-button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+/* A mention just linked, until the panel redraws without it */
+.um-linked {
+  opacity: 0.45;
 }
 ```
