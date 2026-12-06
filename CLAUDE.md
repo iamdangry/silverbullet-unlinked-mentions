@@ -10,22 +10,21 @@ There is no build, package manager or test suite. Space Lua only runs inside Sil
 
 ## Developing and testing
 
-Develop against the live space through the SilverBullet MCP server (space **Claude MCP**). Load its `Space Lua` skill (`help` with topic `Space Lua`) before changing code.
+Test in a SilverBullet 3 space that has the library installed.
 
 1. Edit [unlinked-mentions.md](unlinked-mentions.md) locally.
-2. Apply the same change to the installed page `Library/iamdangry/Unlinked Mentions` with the MCP `edit` tool (or `write` with `ifRevision`). The result says whether the scripts reloaded without errors.
-3. Confirm both copies match: the revision the MCP returns is `sha256:<hash>`, which must equal `sha256sum unlinked-mentions.md`.
-4. Lint: `space.lint("Library/iamdangry/Unlinked Mentions")` should return `[]`.
+2. Apply the same change to the installed page `Library/iamdangry/Unlinked Mentions`. Scripts reload when that page is saved from inside SilverBullet. After changing the file any other way, run `system.reboot()` (or **System: Reload**).
+3. Keep both copies identical: `sha256sum unlinked-mentions.md` must match the installed file.
+4. Lint: `space.lint("Library/iamdangry/Unlinked Mentions")` should return an empty list.
 5. Test with scratch pages under `UMTest/`, and delete them afterwards.
 
-Useful calls through the MCP `lua` tool:
+Useful Space Lua calls for testing:
 
 - `unlinkedMentions.find("Target/Page")` lists what the panel would show, and `unlinkedMentions.scanText(text, target, terms)` tests matching on a string.
 - `index.awaitPendingChanges()` waits until writes are indexed, and `editor.awaitRender()` waits for the page to render.
-- The runtime is a real browser client, so the DOM can drive the panel: `js.window.document.querySelectorAll("button.um-link-button").item(i).click()`.
+- Scripts run in the browser client, so the DOM can drive the panel: `js.window.document.querySelectorAll("button.um-link-button").item(i).click()`.
 - Sleep: `js.new(js.window.Promise, function(r) js.window.setTimeout(r, ms) end)` (Space Lua awaits returned promises).
-- `editor.confirm` blocks a headless run. Stub it for the call (`editor.confirm = function() return true end`) and restore it afterwards.
-- MCP `screenshot` with `fullPage: true` shows the docked panel.
+- `editor.confirm` blocks an unattended run. Stub it for the call (`editor.confirm = function() return true end`) and restore it afterwards.
 
 ## Architecture
 
@@ -42,9 +41,9 @@ Three `space-lua` blocks, which load by priority:
 
 ## SilverBullet 3 facts this code depends on
 
-- Bottom-of-page widgets are navigator views (`view.define` with `dock = "page-bottom"`), and the 2.x `hooks:renderBottomWidgets` event is gone. The built-in examples live in `Library/Std/Widgets/Widgets` in the space.
+- Bottom-of-page widgets are navigator views (`view.define` with `dock = "page-bottom"`), and the 2.x `hooks:renderBottomWidgets` event is gone. The built-in examples live on the `Library/Std/Widgets/Widgets` page of every SilverBullet 3 space.
 - Space Lua strings are JS strings. `#s`, `s:sub` and `s:find` count UTF-16 code units, and parse-tree `from`/`to` are 0-based and end-exclusive in the same units. `string.lower` is Unicode-aware, but `%w` is ASCII-only.
-- `markdown.parseMarkdown` reads `\r\n` as one character, while `space.readPage` keeps the `\r`. `scanText` therefore scans an LF copy and maps offsets back (`original()`). Writes preserve CRLF. Users' pages often have CRLF (this repo uses `core.autocrlf=true`).
+- `markdown.parseMarkdown` reads `\r\n` as one character, while `space.readPage` keeps the `\r`. `scanText` therefore scans an LF copy and maps offsets back (`original()`). Writes preserve CRLF. Pages synced through git on Windows often have CRLF.
 - `[[Page\|alias]]` inside a table cell does not parse as a link, so mentions in tables that need the `|` form are skipped.
 - A content view's `space.readPage` calls are tracked and trigger redraws, but `config` and Lua globals are not. Redraws are debounced while clicks keep coming, which is why the **Link** button marks its row "Linked" straight away through the DOM (`markLinked`).
 - Each link rewrites the whole page (`space.readPage`, then `space.writePage`). Running two links at once would lose one, which is why every write must go through `um.enqueue`.
