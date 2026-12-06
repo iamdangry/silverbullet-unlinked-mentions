@@ -128,6 +128,8 @@ config.define("unlinkedMentions", {
 -- priority: 10
 unlinkedMentions = unlinkedMentions or {}
 local um = unlinkedMentions
+um.clock = um.clock or 0
+um.edits = um.edits or {}
 
 local DEFAULTS = {
   minTermLength = 3,
@@ -408,6 +410,8 @@ function um.find(pageName)
   for _, name in ipairs(candidates) do
     if name ~= pageName and not off[name] and not um.isExcluded(name, c) then
       local ok, text = pcall(space.readPage, name)
+      -- Links written after this point are replayed onto these offsets
+      local seen = um.clock
       if ok and type(text) == "string" then
         -- Cheap check before parsing the page
         local lower = text:lower()
@@ -420,6 +424,7 @@ function um.find(pageName)
             local snippet, highlights = um.snippet(text, m.from, m.to, c.snippetRadius)
             m.page = name
             m.target = pageName
+            m.seen = seen
             m.snippet = snippet
             m.highlights = highlights
             table.insert(results, m)
@@ -432,30 +437,74 @@ function um.find(pageName)
   return results
 end
 
--- Links the mentions of `target` in `pageName` whose text is still where it was
--- found; returns how many it linked. Without `mentions` it rescans the page and
--- links them all.
-function um.linkInPage(pageName, target, mentions)
-  local text = space.readPage(pageName)
-  if not mentions then
-    mentions = um.scanText(text, target, um.terms(target))
-  end
-  table.sort(mentions, function(a, b) return a.from > b.from end)
-  local linked = 0
-  for _, m in ipairs(mentions) do
-    if text:sub(m.from + 1, m.to) == m.matched then
-      text = text:sub(1, m.from) .. m.replacement .. text:sub(m.to + 1)
-      linked = linked + 1
+-- Every link this plugin writes is logged, so a mention found before it can
+-- still be located after it: a link earlier on the same page shifts the
+-- mention's offsets, and a link over the mention itself means it's done.
+local function recordEdit(page, from, to, length)
+  um.clock = um.clock + 1
+  table.insert(um.edits, { page = page, from = from, to = to, length = length, clock = um.clock })
+  if #um.edits > 1000 then table.remove(um.edits, 1) end
+end
+
+-- Where mention `m` sits now, or nil when a later link already covers it
+local function currentRange(m)
+  local from, to = m.from, m.to
+  for _, e in ipairs(um.edits) do
+    if e.page == m.page and e.clock > (m.seen or 0) then
+      if e.to <= from then
+        local delta = e.length - (e.to - e.from)
+        from, to = from + delta, to + delta
+      elseif e.from < to then
+        return nil
+      end
     end
   end
-  if linked > 0 then
-    space.writePage(pageName, text)
+  return from, to
+end
+
+-- Links `mentions` (all on `pageName`) whose text is still where the log says
+-- it is; returns how many it linked. Run it through `um.enqueue`.
+function um.linkInPage(pageName, mentions)
+  local text = space.readPage(pageName)
+  local ranges = {}
+  for _, m in ipairs(mentions) do
+    local from, to = currentRange(m)
+    if from and text:sub(from + 1, to) == m.matched then
+      table.insert(ranges, { from = from, to = to, replacement = m.replacement })
+    end
   end
-  return linked
+  if #ranges == 0 then return 0 end
+  -- Last first, so each edit leaves the offsets of the ones before it intact
+  table.sort(ranges, function(a, b) return a.from > b.from end)
+  for _, r in ipairs(ranges) do
+    text = text:sub(1, r.from) .. r.replacement .. text:sub(r.to + 1)
+  end
+  space.writePage(pageName, text)
+  for _, r in ipairs(ranges) do
+    recordEdit(pageName, r.from, r.to, #r.replacement)
+  end
+  return #ranges
 end
 
 function um.refresh()
   event.dispatch("unlinkedMentions:changed")
+end
+
+-- Link jobs run one at a time. Two at once would both read a page before
+-- either wrote it, and the second write would undo the first.
+local queue, running = {}, false
+function um.enqueue(job)
+  table.insert(queue, job)
+  if running then return end
+  running = true
+  while #queue > 0 do
+    local ok, err = pcall(table.remove(queue, 1))
+    if not ok then
+      editor.flashNotification("Unlinked Mentions: " .. tostring(err), "error")
+    end
+  end
+  running = false
+  um.refresh()
 end
 
 local function plural(n, word)
@@ -476,19 +525,19 @@ function um.linkAll(target)
   end
   if total == 0 then
     editor.flashNotification("No unlinked mentions of " .. target)
-    return 0
+    return
   end
   if not editor.confirm("Link " .. plural(total, "mention") .. " of \"" .. target ..
       "\" on " .. plural(#order, "page") .. "?") then
-    return 0
+    return
   end
-  local linked = 0
-  for _, page in ipairs(order) do
-    linked = linked + um.linkInPage(page, target, byPage[page])
-  end
-  editor.flashNotification("Linked " .. plural(linked, "mention") .. " on " .. plural(#order, "page"))
-  um.refresh()
-  return linked
+  um.enqueue(function()
+    local linked = 0
+    for _, page in ipairs(order) do
+      linked = linked + um.linkInPage(page, byPage[page])
+    end
+    editor.flashNotification("Linked " .. plural(linked, "mention") .. " on " .. plural(#order, "page"))
+  end)
 end
 ```
 
@@ -519,13 +568,11 @@ end
 
 local function linkButton(m)
   return widgets.button("Link", function()
-    local linked = um.linkInPage(m.page, m.target, { {
-      from = m.from, to = m.to, matched = m.matched, replacement = m.replacement,
-    } })
-    if linked == 0 then
-      editor.flashNotification(m.page .. " changed since it was scanned; refreshing", "error")
-    end
-    um.refresh()
+    um.enqueue(function()
+      if um.linkInPage(m.page, { m }) == 0 then
+        editor.flashNotification("Already linked, or " .. m.page .. " changed since it was scanned")
+      end
+    end)
   end, { class = "um-link-button", title = "Replace with " .. m.replacement })
 end
 
