@@ -270,6 +270,30 @@ end
 -- 0-based and end-exclusive, the same as the parse tree and the editor.
 function um.scanText(text, pageName, terms, c)
   c = c or um.config()
+  -- The parser reads "\r\n" as one character, so its offsets drift on pages
+  -- with Windows line endings. Scan an LF copy and map offsets back at the end.
+  local crlf = {}
+  if text:find("\r\n", 1, true) then
+    local init = 1
+    while true do
+      local s = text:find("\r\n", init, true)
+      if not s then break end
+      -- Where this line's "\n" sits in the LF copy
+      table.insert(crlf, s - 1 - #crlf)
+      init = s + 2
+    end
+    text = text:gsub("\r\n", "\n")
+  end
+  -- An offset in the LF copy, moved past every "\r" removed before it
+  local function original(pos)
+    local lo, hi = 1, #crlf
+    while lo <= hi do
+      local mid = math.floor((lo + hi) / 2)
+      if crlf[mid] < pos then lo = mid + 1 else hi = mid - 1 end
+    end
+    return pos + lo - 1
+  end
+
   -- Case-insensitive when lowercasing keeps offsets stable (it nearly always does)
   local hay = text:lower()
   local lowered = #hay == #text
@@ -314,6 +338,9 @@ function um.scanText(text, pageName, terms, c)
     end
   end
   table.sort(found, function(a, b) return a.from < b.from end)
+  for _, m in ipairs(found) do
+    m.from, m.to = original(m.from), original(m.to)
+  end
   return found
 end
 
@@ -331,7 +358,7 @@ function um.snippet(text, from, to, radius)
   local nl = after:find("\n", 1, true)
   local clippedEnd = nl == nil and to + radius < #text
   if nl then
-    after = after:sub(1, nl - 1)
+    after = after:sub(1, nl - 1):gsub("\r$", "")
   end
   local lead = before:match("^%s*")
   before = before:sub(#lead + 1)
