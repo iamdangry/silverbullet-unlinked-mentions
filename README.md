@@ -36,6 +36,14 @@ A mention in a table cell that would need the `[[Page|text]]` form is skipped, b
 
 Before linking, each mention is checked against the page's current text. A mention whose text has moved since the scan is left alone, and the panel refreshes.
 
+## Exclude pages
+
+An excluded page gets no panel, and its text is never scanned for mentions of other pages. List pages in the `excludePages` option. Each entry is an exact name (`"index"`), a folder ending in `/` (`"Journal/"`), or a pattern with `*` (`"Journal/2025-*"`). Or add `unlinkedMentions: false` to a single page's frontmatter.
+
+```lua
+config.set("unlinkedMentions.excludePages", { "Library/", "index", "Journal/2025-*" })
+```
+
 ## Configure
 
 Set any option in `Library/Config`, or in the Configuration tab under **Unlinked Mentions**:
@@ -46,7 +54,7 @@ config.set("unlinkedMentions", {
   matchBasename = true,
   matchAliases = true,
   skipHeadings = true,
-  excludePrefixes = { "Library/" },
+  excludePages = { "Library/" },
   maxResults = 100,
   snippetRadius = 60,
   useSearch = true,

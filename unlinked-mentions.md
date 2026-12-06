@@ -26,6 +26,20 @@ These parts of a page are never matched: frontmatter, code blocks and inline cod
 
 A mention becomes `[[Page]]` when the text matches the page name exactly, and `[[Page|text]]` otherwise. This keeps the text you wrote. A mention inside a table cell that would need the `|` form is left out, because the pipe would break the table.
 
+## Excluding pages
+An excluded page gets no panel, and its text is never scanned for mentions of other pages. There are two ways to exclude a page.
+
+List it in `excludePages` (see [[#Configuration]]). Each entry is one of:
+* an exact page name: `"index"`
+* a folder, ending in `/`: `"Journal/"` (every page under it, not the `Journal` page itself)
+* a pattern, with `*` matching anything: `"Journal/2025-*"`, `"*/Archive"`
+
+Or opt one page out in its own frontmatter:
+
+```yaml
+unlinkedMentions: false
+```
+
 ## Configuration
 Every option is optional. Set them in [[Library/Config]]:
 
@@ -35,7 +49,7 @@ config.set("unlinkedMentions", {
   matchBasename = true,       -- also match "Orchard" for "Projects/Orchard"
   matchAliases = true,        -- also match frontmatter `aliases` and `displayName`
   skipHeadings = true,        -- never link inside headings
-  excludePrefixes = { "Library/" }, -- pages under these prefixes are never scanned
+  excludePages = { "Library/" }, -- names, "Folder/"s and "*" patterns; see above
   maxResults = 100,           -- stop after this many mentions
   snippetRadius = 60,         -- characters of context shown around a mention
   useSearch = true,           -- narrow the scan with the space's search index
@@ -80,10 +94,10 @@ config.define("unlinkedMentions", {
       description = "Never offer to link mentions inside headings.",
       ui = { category = "Unlinked Mentions", label = "Skip headings", priority = 4 },
     },
-    excludePrefixes = {
+    excludePages = {
       type = "array", items = { type = "string" }, default = { "Library/" },
-      description = "Pages whose names start with any of these are never scanned.",
-      ui = { category = "Unlinked Mentions", label = "Excluded page prefixes", priority = 5 },
+      description = "Pages with no panel and never scanned: exact names (\"index\"), folders ending in / (\"Journal/\"), or patterns with * (\"Journal/2025-*\").",
+      ui = { category = "Unlinked Mentions", label = "Excluded pages", priority = 5 },
     },
     maxResults = {
       type = "number", default = 100,
@@ -120,7 +134,7 @@ local DEFAULTS = {
   matchBasename = true,
   matchAliases = true,
   skipHeadings = true,
-  excludePrefixes = { "Library/" },
+  excludePages = { "Library/" },
   maxResults = 100,
   snippetRadius = 60,
   useSearch = true,
@@ -159,11 +173,36 @@ local function isWordChar(ch)
   return ch:byte(1) > 127 and ch:lower() ~= ch:upper()
 end
 
-local function isExcluded(pageName, prefixes)
-  for _, prefix in ipairs(prefixes or {}) do
-    if pageName:sub(1, #prefix) == prefix then return true end
+-- A Lua pattern for a glob where `*` matches anything
+local function globPattern(glob)
+  return "^" .. glob:gsub("[%^%$%(%)%%%.%[%]%+%-%?]", "%%%0"):gsub("%*", ".*") .. "$"
+end
+
+-- Whether `excludePages` covers a page: "Folder/" covers the pages under it,
+-- an entry with "*" is a pattern, and anything else names one page.
+function um.isExcluded(pageName, c)
+  c = c or um.config()
+  for _, entry in ipairs(c.excludePages or {}) do
+    if type(entry) == "string" and entry ~= "" then
+      if entry:sub(-1) == "/" then
+        if pageName:sub(1, #entry) == entry then return true end
+      elseif entry:find("*", 1, true) then
+        if pageName:match(globPattern(entry)) then return true end
+      elseif pageName == entry then
+        return true
+      end
+    end
   end
   return false
+end
+
+-- Pages that opted out with `unlinkedMentions: false` in their frontmatter
+local function optedOut()
+  local set = {}
+  for _, name in ipairs(query[[from p = index.pages() where p.unlinkedMentions == false select p.name]]) do
+    set[name] = true
+  end
+  return set
 end
 
 -- The names a page goes by, longest first so "Orchard Plan" wins over "Orchard".
@@ -335,7 +374,16 @@ function um.candidatePages(terms, c)
             end
           end
         end
-        if complete then return list end
+        if complete then
+          -- Search indexing lags a moment behind edits; the page index doesn't
+          for _, name in ipairs(query[[from p = index.pages() order by p.lastModified desc limit 20 select p.name]]) do
+            if not pages[name] then
+              pages[name] = true
+              table.insert(list, name)
+            end
+          end
+          return list
+        end
       end
     end
   end
@@ -347,6 +395,8 @@ end
 function um.find(pageName)
   local c = um.config()
   pageName = pageName or editor.getCurrentPage()
+  local off = optedOut()
+  if off[pageName] or um.isExcluded(pageName, c) then return {} end
   local terms = um.terms(pageName, c)
   if #terms == 0 then return {} end
   local lowerTerms = {}
@@ -356,7 +406,7 @@ function um.find(pageName)
   table.sort(candidates)
   local results = {}
   for _, name in ipairs(candidates) do
-    if name ~= pageName and not isExcluded(name, c.excludePrefixes) then
+    if name ~= pageName and not off[name] and not um.isExcluded(name, c) then
       local ok, text = pcall(space.readPage, name)
       if ok and type(text) == "string" then
         -- Cheap check before parsing the page
